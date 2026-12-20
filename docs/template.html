@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Snake: play it yourself or watch an AI</title>
+<meta name="claude:search" content="Browser Snake game. Play with the keyboard, swipes or on-screen arrows, or switch to a trained neural-network agent that plays for you. Dark arena, growing green snake with a tail that follows its path, pulsing food, hearts for lives, speed control, and an option to load another agent file.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f4ef;--fg:#1d1d1b;--mut:#5c5a55;--card:#fff;--acc:#2a7f3a;--on:#fff;--bd:#d9d5cc;color-scheme:light;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161816;--fg:#ecebe6;--mut:#a3a199;--card:#20231f;--acc:#6bd281;--on:#0e1a11;--bd:#383c35;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#161816;--fg:#ecebe6;--mut:#a3a199;--card:#20231f;--acc:#6bd281;--on:#0e1a11;--bd:#383c35;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:16px}
+h1{margin:0 0 4px;font-size:1.6rem}
+.sub{margin:0 0 12px;color:var(--mut)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+button,select,.file{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px 14px;cursor:pointer}
+button[aria-pressed="true"]{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:600}
+.file input{display:none}
+canvas{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:10px;border:1px solid var(--bd);background:#e69f50;touch-action:none;outline:none}
+#msg{min-height:1.5em;margin:8px 0;color:var(--mut)}#msg.err{color:#c0392b}
+.pad{display:none;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;margin:10px 0}
+.pad button{height:56px;font-size:1.4rem;padding:0}
+@media (pointer:coarse){.pad{display:grid}}
+details{margin-top:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>Snake</h1>
+<p class="sub">Steer the snake, eat the food, and don’t bite your own tail. Or let a trained AI do it.</p>
+<div class="bar" role="group" aria-label="Controls">
+<button id="bHuman" aria-pressed="true">You play</button>
+<button id="bAI" aria-pressed="false">AI plays</button>
+<label>Speed <select id="speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>
+<label class="file">Load another agent (.snk)<input id="file" type="file" accept=".snk"></label>
+</div>
+<canvas id="c" width="960" height="540" tabindex="0" aria-label="Snake game"></canvas>
+<div class="pad" aria-label="On-screen arrows"><span></span><button data-d="0" aria-label="Up">▲</button><span></span><button data-d="2" aria-label="Left">◀</button><button data-d="1" aria-label="Down">▼</button><button data-d="3" aria-label="Right">▶</button></div>
+<div id="msg" role="status" aria-live="polite"></div>
+<details open><summary>How to play</summary>
+<p>Arrow keys or WASD steer; on a phone, swipe on the game or use the arrows. Press <b>Tab</b> to switch between you and the AI. Eating food adds a tail segment and speeds you up. Biting your tail cuts it off and costs a life; you have three. The walls wrap around.</p>
+<p>The AI is a small neural network that learned by trial and error (Double DQN). It sees the food direction, its heading, and how close its own tail is, and chooses a direction ten times a second. You can load another agent file made with the training notebook.</p>
+</details>
+</main>
+<script>/*CORE_JS*/</script>
+<script>
+'use strict';
+const AGENT_B64 = '__AGENT_B64__';
+const S = Snake, DT = S.DT, W = 960, H = 540, K = H * 0.01, $ = id => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d');
+const sim = new S.Sim((Math.random() * 4294967296) >>> 0);
+const obsBuf = new Float32Array(18), ai = { tick: 0, since: 0, last: 0, burst: 0 }, best = { human: 0, ai: 0 };
+let agent = null, mode = 'human', over = 0, acc = 0, prev = 0, mul = 1, dirty = false;
+try { Object.assign(best, JSON.parse(localStorage.getItem('snake-best') || '{}')); } catch (e) {}
+const saveBest = () => { try { localStorage.setItem('snake-best', JSON.stringify(best)); } catch (e) {} };
+const msg = (t, err) => { $('msg').textContent = t; $('msg').className = err ? 'err' : ''; };
+
+function setAgent(buf, name) {
+  try {
+    agent = S.parseAgent(buf, name);
+    msg(`Agent “${name}” loaded. It decides every ${agent.ticks} ticks and was trained with ${agent.walls ? 'deadly' : 'wrapping'} walls.`);
+  } catch (e) { msg(e.message, true); }
+}
+function setMode(m) {
+  if (m === 'ai') {
+    if (!agent) { msg('No agent is loaded. Use “Load another agent”.', true); m = 'human'; }
+    else {
+      if (sim.walls_kill !== agent.walls) { sim.walls_kill = agent.walls; sim.newRound(); over = 0; }   // play by the rules it learned in
+      sim.q.length = 0; Object.assign(ai, { tick: 0, since: 0, last: sim.food_eaten, burst: 0 });
+    }
+  }
+  mode = m;
+  $('bHuman').setAttribute('aria-pressed', m === 'human'); $('bAI').setAttribute('aria-pressed', m === 'ai');
+}
+function aiUpdate() {                                           // same logic as the Windows game
+  if (ai.tick === 0) {
+    let a = S.agentAct(agent, sim.obs(obsBuf));
+    if (sim.food_eaten !== ai.last) { ai.last = sim.food_eaten; ai.since = 0; } else ai.since++;
+    if (!ai.burst && ai.since >= 300) { ai.burst = 8; ai.since = 0; }   // break out of endless circling
+    if (ai.burst) { a = (Math.random() * 4) | 0; ai.burst--; }
+    sim.queueDir(a);
+  }
+  ai.tick = (ai.tick + 1) % agent.ticks;
+}
+function update() {
+  if (sim.game_over) {
+    if (over <= 0) { over = 1.5; if (dirty) { saveBest(); dirty = false; } }
+    over -= DT;
+    if (over <= 0) { over = 0; sim.newRound(); Object.assign(ai, { tick: 0, since: 0, last: 0, burst: 0 }); }
+    return;
+  }
+  if (mode === 'ai') aiUpdate();
+  sim.tick();
+  if (sim.score > best[mode]) { best[mode] = sim.score; dirty = true; }
+}
+
+const X = x => W / 2 + x * K, Y = y => H / 2 - y * K;
+function dot(x, y, r, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(X(x), Y(y), r * K, 0, 6.2832); ctx.fill(); }
+function text(t, x, y, c) { ctx.fillStyle = c; ctx.fillText(t, X(x), Y(y)); }
+function draw() {
+  ctx.fillStyle = '#E69F50'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#262D27'; ctx.fillRect(X(-85), Y(40), 170 * K, 80 * K);
+  for (let i = sim.tail_count - 1; i >= 0; i--) dot(sim.tail[2 * i], sim.tail[2 * i + 1], 1.5, sim.hcolor);
+  dot(sim.hx, sim.hy, 1.5, sim.hcolor); dot(sim.fx, sim.fy, sim.fhs, sim.fcolor);
+  ctx.font = `bold ${3.4 * K}px ui-monospace,Menlo,Consolas,monospace`; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  text('♥'.repeat(sim.lives), -84, 45, '#EA2323');
+  text(`SCORE ${sim.score}`, -30, 45, '#4A1D54'); text(`BEST ${best[mode]}`, 5, 45, '#4A1D54');
+  text(mode === 'ai' ? 'AI PLAYING' : 'YOU PLAY', 48, 45, mode === 'ai' ? '#167A3A' : '#4A1D54');
+  if (sim.game_over) { ctx.textAlign = 'center'; ctx.font = `bold ${6 * K}px ui-monospace,Menlo,Consolas,monospace`; text('GAME OVER', 0, -2, '#FEF6EB'); }
+}
+function loop(ts) {
+  const dt = Math.min(0.25, (ts - prev) / 1000 || 0); prev = ts; acc += dt * mul;
+  for (let n = 0; acc >= DT && n < 600; n++, acc -= DT) update();
+  draw(); requestAnimationFrame(loop);
+}
+
+// ---- input ----
+const KEYS = { ArrowUp: 0, w: 0, W: 0, ArrowDown: 1, s: 1, S: 1, ArrowLeft: 2, a: 2, A: 2, ArrowRight: 3, d: 3, D: 3 };
+const steer = d => { if (mode === 'human') sim.queueDir(d); };
+document.addEventListener('keydown', e => {
+  if (e.key === 'Tab' && !/^(BUTTON|SELECT|INPUT)$/.test(e.target.tagName)) { e.preventDefault(); setMode(mode === 'ai' ? 'human' : 'ai'); }
+  else if (e.key in KEYS && !/^(SELECT|INPUT)$/.test(e.target.tagName)) { e.preventDefault(); steer(KEYS[e.key]); }
+});
+let p0 = null;
+cv.addEventListener('pointerdown', e => { p0 = [e.clientX, e.clientY]; cv.focus(); });
+cv.addEventListener('pointerup', e => {
+  if (!p0) return; const dx = e.clientX - p0[0], dy = e.clientY - p0[1]; p0 = null;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) return;
+  steer(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 3 : 2) : (dy > 0 ? 1 : 0));
+});
+document.querySelectorAll('.pad button').forEach(b => b.addEventListener('pointerdown', e => { e.preventDefault(); steer(+b.dataset.d); }));
+$('bHuman').addEventListener('click', () => setMode('human'));
+$('bAI').addEventListener('click', () => setMode('ai'));
+$('speed').addEventListener('change', e => { mul = +e.target.value; });
+$('file').addEventListener('change', e => {
+  const file = e.target.files[0]; if (!file) return;
+  const r = new FileReader(); r.onload = () => { setAgent(r.result, file.name); if (agent) setMode('ai'); }; r.readAsArrayBuffer(file);
+});
+
+// ---- start ----
+(function () { const r = atob(AGENT_B64), u = new Uint8Array(r.length); for (let i = 0; i < r.length; i++) u[i] = r.charCodeAt(i); setAgent(u.buffer, 'built-in agent'); })();
+window.__snake = () => ({ mode, score: sim.score, food: sim.food_eaten, lives: sim.lives, agent: !!agent, over: sim.game_over });
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
