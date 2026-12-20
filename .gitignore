@@ -1,0 +1,6 @@
+*.pdb
+.vs/
+.vscode/
+build/.vs/
+build/agent.snk
+build/vc140.pdb build/win32_platform.pdb
