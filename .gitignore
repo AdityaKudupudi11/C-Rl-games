@@ -3,4 +3,5 @@
 .vscode/
 build/.vs/
 build/agent.snk
+build/win32_platform.exe
 build/vc140.pdb build/win32_platform.pdb
